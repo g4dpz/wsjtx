@@ -68,6 +68,7 @@ jobs:
             mingw-w64-ucrt-x86_64-nsis
             mingw-w64-ucrt-x86_64-osslsigncode
             mingw-w64-ucrt-x86_64-ruby
+            mingw-w64-ucrt-x86_64-python
             autoconf automake libtool
 
       # asciidoctor is a Ruby gem (no native MSYS2 package) — needed by
