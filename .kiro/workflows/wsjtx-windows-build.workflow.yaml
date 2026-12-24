@@ -1,0 +1,149 @@
+name: wsjtx-windows-build
+description: >-
+  Build, test and package WSJT-X for Windows 11 locally with MSYS2 UCRT64,
+  following .github/workflows/build-windows.yml on the build/windows branch.
+inputs:
+  repo_dir: string      # Absolute path to the wsjtx clone, e.g. C:\dev\wsjtx
+  work_dir: string      # Absolute path for dependency and build output, OUTSIDE repo_dir, e.g. C:\dev\wsjtx-work
+  msys2_root: string    # MSYS2 install root, e.g. C:\msys64
+  hamlib_branch: string # Hamlib tag to build, e.g. 4.7.1
+steps:
+  - type: step
+    id: prepare-environment
+    agent: wf-coder
+    prompt: |
+      Prepare the MSYS2 UCRT64 toolchain for a local WSJT-X Windows build.
+
+      Inputs: repo_dir={{repo_dir}}, work_dir={{work_dir}}, msys2_root={{msys2_root}}.
+
+      How to run commands: run every build command inside the UCRT64 shell, e.g. from PowerShell
+        $env:MSYSTEM="UCRT64"; $env:CHERE_INVOKING="1"; & "{{msys2_root}}\usr\bin\bash.exe" -lc "<command>"
+      Use cygpath inside bash to convert Windows paths.
+
+      1. Confirm {{msys2_root}}\usr\bin\bash.exe exists. If MSYS2 is missing, stop and ask
+         (send_message severity warning); do not install MSYS2 yourself.
+      2. Confirm {{repo_dir}} is a git checkout and report `git -C {{repo_dir}} log --oneline -1`
+         and the current branch. Do not change branches or modify tracked files.
+      3. Create {{work_dir}} if needed. All build output goes under {{work_dir}}, never inside {{repo_dir}}.
+      4. Run `pacman -Syu --noconfirm` (repeat once if pacman asks for a restart), then install:
+           git make tar autoconf automake libtool
+           mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-gcc-fortran mingw-w64-ucrt-x86_64-cmake
+           mingw-w64-ucrt-x86_64-qt5-base mingw-w64-ucrt-x86_64-qt5-multimedia
+           mingw-w64-ucrt-x86_64-qt5-serialport mingw-w64-ucrt-x86_64-qt5-svg
+           mingw-w64-ucrt-x86_64-qt5-tools mingw-w64-ucrt-x86_64-qt5-websockets
+           mingw-w64-ucrt-x86_64-qt5-activeqt mingw-w64-ucrt-x86_64-fftw mingw-w64-ucrt-x86_64-boost
+           mingw-w64-ucrt-x86_64-libusb mingw-w64-ucrt-x86_64-portaudio mingw-w64-ucrt-x86_64-pkg-config
+           mingw-w64-ucrt-x86_64-nsis mingw-w64-ucrt-x86_64-ruby mingw-w64-ucrt-x86_64-python
+         with `pacman -S --needed --noconfirm`.
+      5. Run `gem install asciidoctor --no-document` (needed for the user guide HTML).
+      6. Create the dumpcpp link CMake expects: `ln -sf /ucrt64/bin/dumpcpp-qt5.exe /ucrt64/bin/dumpcpp.exe`.
+
+      If anything fails, diagnose and fix it, and append what failed and the fix to
+      {{work_dir}}\build-notes.md. Finish with a short list of installed tool versions
+      (gcc, gfortran, cmake, qmake) and send_message severity success.
+
+  - type: step
+    id: build-pfunit
+    agent: wf-coder
+    prompt: |
+      Build pFUnit v4.9.0 for the WSJT-X unit tests, in the MSYS2 UCRT64 shell
+      (see the previous step's notes for how to invoke it: {{msys2_root}}\usr\bin\bash.exe -lc with MSYSTEM=UCRT64).
+
+      If {{work_dir}}\pfunit-prefix already contains PFUNITConfig.cmake, skip the build and report that.
+      Otherwise, in {{work_dir}}:
+        git config --global core.longpaths true
+        git clone --depth 1 --branch v4.9.0 --recursive https://github.com/Goddard-Fortran-Ecosystem/pFUnit.git pfunit-src
+        cmake -S pfunit-src -B pfunit-build -G "MSYS Makefiles" -DSKIP_MPI=YES -DSKIP_OPENMP=YES \
+          -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="<work_dir as msys path>/pfunit-prefix"
+        cmake --build pfunit-build -j$(nproc)
+        cmake --install pfunit-build
+
+      Then locate the config directories for PFUNIT, GFTL, GFTL_SHARED and FARGPARSE
+      (find pfunit-prefix -name '<PKG>Config.cmake') and write them as msys paths, one per line in the form
+      PKG_DIR=<dir>, to {{work_dir}}\pfunit-dirs.txt.
+
+      If the build fails, diagnose and fix it without editing files in {{repo_dir}}, and append
+      the failure and fix to {{work_dir}}\build-notes.md. Finish with send_message severity success.
+
+  - type: step
+    id: build-hamlib
+    agent: wf-coder
+    prompt: |
+      Build Hamlib {{hamlib_branch}} as shared libraries in the MSYS2 UCRT64 shell.
+
+      If {{work_dir}}\hamlib-prefix\bin\rigctl.exe already exists and was built from {{hamlib_branch}}
+      (check {{work_dir}}\hamlib-prefix\.branch), skip the build and report that.
+      Otherwise, in {{work_dir}} (remove any old hamlib-src first):
+        git clone --depth 1 --branch "{{hamlib_branch}}" https://github.com/Hamlib/Hamlib.git hamlib-src
+        git -C hamlib-src apply "<repo_dir as msys path>/.github/patches/hamlib-windows-precise-time.patch"
+        cd hamlib-src && ./bootstrap
+        ./configure --prefix="<work_dir as msys path>/hamlib-prefix" --enable-shared --disable-static \
+          --without-cxx-binding --without-readline \
+          CFLAGS="-DNDEBUG -g -O2 -fdata-sections -ffunction-sections" LDFLAGS="-Wl,--gc-sections"
+        make -j$(nproc) && make install-strip
+        echo "{{hamlib_branch}}" > ../hamlib-prefix/.branch
+
+      The patch is required: UCRT64 GCC rejects lib/precise_time.c otherwise (assert without <assert.h>).
+      If the patch no longer applies, report that rather than skipping it.
+
+      If the build fails, diagnose and fix it without editing files in {{repo_dir}}, and append
+      the failure and fix to {{work_dir}}\build-notes.md. Finish with send_message severity success.
+
+  - type: step
+    id: check-omnirig
+    agent: wf-coder
+    prompt: |
+      WSJT-X needs the OmniRig COM type library, which is embedded in OmniRig.exe.
+      Look for OmniRig.exe under "C:\Program Files*\Afreet\OmniRig" (PowerShell Get-ChildItem -Recurse).
+
+      If it is found, finish with its full path as your final message and send_message severity success.
+      If it is not found, do not install it yourself. Ask the user (send_message severity warning) to install
+      OmniRig from https://www.dxatlas.com/OmniRig/Files/OmniRig.zip, then check again once they reply.
+      Your final message must be only the full Windows path to OmniRig.exe.
+
+  - type: step
+    id: build-wsjtx
+    agent: wf-coder
+    prompt: |
+      Configure, build and test WSJT-X from {{repo_dir}} in the MSYS2 UCRT64 shell.
+      Build directory: {{work_dir}}\wsjtx-build (never inside the repo).
+
+      OmniRig.exe path from the previous step: {{check-omnirig.output}}
+      pFUnit config directories: read {{work_dir}}\pfunit-dirs.txt.
+
+      Configure (convert Windows paths with cygpath):
+        cmake -G "MSYS Makefiles" -S "<repo_dir>" -B "<work_dir>/wsjtx-build" \
+          -DCMAKE_PREFIX_PATH="<work_dir>/hamlib-prefix" \
+          -DOMNIRIG_TYPE_LIB="<OmniRig.exe path>" \
+          -DCMAKE_Fortran_FLAGS="-fallow-argument-mismatch -std=legacy" \
+          -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+          -DWSJT_SKIP_MANPAGES=ON -DWSJT_BUILD_TESTS=ON -DWSJT_RELEASE_CHANNEL=DEVEL \
+          -DPFUNIT_DIR=... -DGFTL_DIR=... -DGFTL_SHARED_DIR=... -DFARGPARSE_DIR=... \
+          -Wno-dev
+      Build: cmake --build "<work_dir>/wsjtx-build" -j$(nproc)
+      Test:  cd "<work_dir>/wsjtx-build" && ctest --output-on-failure
+      Check that jt9.exe, wsjtx.exe, wsprd.exe and map65/map65.exe exist in the build directory.
+
+      If configure or build fails, diagnose and fix it. Prefer fixes outside the repo (packages, flags,
+      environment). If a fix needs a change to a file in {{repo_dir}}, stop and ask first
+      (send_message severity warning). Append every failure and fix to {{work_dir}}\build-notes.md.
+      Finish with the ctest pass/fail counts and send_message severity success.
+
+  - type: step
+    id: package-installer
+    agent: wf-coder
+    prompt: |
+      Package the WSJT-X build in {{work_dir}}\wsjtx-build as an NSIS installer, in the MSYS2 UCRT64 shell.
+
+      1. Derive the version: the first `VERSION <x.y.z...>` line of {{repo_dir}}\CMakeLists.txt,
+         cut to three parts (e.g. 3.0.2).
+      2. cd "<work_dir>/wsjtx-build" &&
+         cpack -G NSIS -D CPACK_PACKAGE_VERSION="<version>" -D CPACK_PACKAGE_FILE_NAME="wsjtx-<version>-win64"
+      3. Confirm wsjtx-<version>-win64.exe was produced. Do not sign it.
+
+      If packaging fails, diagnose and fix it as in the previous step and record it in
+      {{work_dir}}\build-notes.md.
+
+      Final message: the full Windows path of the installer, the ctest result from
+      {{build-wsjtx.output}}, and the contents of {{work_dir}}\build-notes.md (or "no extra fixes needed").
+      Then send_message severity success.
