@@ -16,7 +16,7 @@ subroutine osd174_91(llr,k,apmask,ndeep,message91,cw,nhardmin,dmin)
    integer, parameter:: N=174
    integer*1 apmask(N),apmaskr(N)
    integer*1, allocatable, save :: gen(:,:)
-   integer*1, allocatable :: genmrb(:,:),g2(:,:)
+   integer*1, allocatable :: g2(:,:)
    integer*1, allocatable :: temp(:),m0(:),me(:),mi(:),misub(:),e2sub(:),e2(:),ui(:)
    integer*1, allocatable :: r2pat(:)
    integer indices(N),nxor(N)
@@ -30,7 +30,7 @@ subroutine osd174_91(llr,k,apmask,ndeep,message91,cw,nhardmin,dmin)
    data first/.true./
    save first
 
-   allocate( genmrb(k,N), g2(N,k) )
+   allocate( g2(N,k) )
    allocate( temp(k), m0(k), me(k), mi(k), misub(k), e2sub(N-k), e2(N-k), ui(N-k) )
    allocate( r2pat(N-k), decoded(k) )
 
@@ -76,8 +76,9 @@ subroutine osd174_91(llr,k,apmask,ndeep,message91,cw,nhardmin,dmin)
    call indexx(absrx,N,indx)
 
 ! Re-order the columns of the generator matrix in order of decreasing reliability.
+! The work is done in g2, the transpose, so that row operations use contiguous memory.
    do i=1,N
-      genmrb(1:k,i)=gen(1:k,indx(N+1-i))
+      g2(i,1:k)=gen(1:k,indx(N+1-i))
       indices(i)=indx(N+1-i)
    enddo
 
@@ -86,19 +87,19 @@ subroutine osd174_91(llr,k,apmask,ndeep,message91,cw,nhardmin,dmin)
    do id=1,k ! diagonal element indices
       do icol=id,k+20  ! The 20 is ad hoc - beware
          iflag=0
-         if( genmrb(id,icol) .eq. 1 ) then
+         if( g2(icol,id) .eq. 1 ) then
             iflag=1
             if( icol .ne. id ) then ! reorder column
-               temp(1:k)=genmrb(1:k,id)
-               genmrb(1:k,id)=genmrb(1:k,icol)
-               genmrb(1:k,icol)=temp(1:k)
+               temp(1:k)=g2(id,1:k)
+               g2(id,1:k)=g2(icol,1:k)
+               g2(icol,1:k)=temp(1:k)
                itmp=indices(id)
                indices(id)=indices(icol)
                indices(icol)=itmp
             endif
             do ii=1,k
-               if( ii .ne. id .and. genmrb(ii,id) .eq. 1 ) then
-                  genmrb(ii,1:N)=ieor(genmrb(ii,1:N),genmrb(id,1:N))
+               if( ii .ne. id .and. g2(id,ii) .eq. 1 ) then
+                  g2(1:N,ii)=ieor(g2(1:N,ii),g2(1:N,id))
                endif
             enddo
             exit
@@ -106,7 +107,6 @@ subroutine osd174_91(llr,k,apmask,ndeep,message91,cw,nhardmin,dmin)
       enddo
    enddo
 
-   g2=transpose(genmrb)
 
 ! The hard decisions for the k MRB bits define the order 0 message, m0.
 ! Encode m0 using the modified generator matrix to find the "order 0" codeword.
