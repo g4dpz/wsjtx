@@ -133,6 +133,10 @@ jobs:
           WORKSPACE=$(cygpath "${GITHUB_WORKSPACE}")
           git clone --depth 1 --branch "${{ inputs.hamlib_branch }}" \
             https://github.com/Hamlib/Hamlib.git hamlib-src
+          # UCRT64 GCC rejects the QPC path in precise_time.c (assert used
+          # without <assert.h>); patch from upstream release/3.3 selects the
+          # clock_gettime path instead.
+          git -C hamlib-src apply "${WORKSPACE}/.github/patches/hamlib-windows-precise-time.patch"
           cd hamlib-src
           ./bootstrap
           ./configure \
