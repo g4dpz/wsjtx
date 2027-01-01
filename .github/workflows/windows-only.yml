@@ -1,0 +1,31 @@
+name: Windows only
+on:
+  push:
+    branches: ["build/windows"]
+  workflow_dispatch:
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        run: |
+          STATE=$(python3 .github/scripts/release-policy.py read-state)
+          VERSION=$(jq -r .version <<<"$STATE")
+          if [ -z "$VERSION" ] || [ "$VERSION" = "null" ]; then
+            echo "::error::Could not derive version from release-state.txt"
+            exit 1
+          fi
+          echo "Derived version from release-state.txt: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+  windows:
+    needs: prepare
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      hamlib_branch: "4.7.2"
+      artifact_retention_days: 7
+    secrets: inherit

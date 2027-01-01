@@ -1,0 +1,191 @@
+name: wsjtx-windows-build
+description: >-
+  Build, test and package WSJT-X 3.3 (Qt 6) for Windows 11 locally with MSYS2 UCRT64,
+  following .github/workflows/build-windows.yml on the build/windows branch.
+inputs:
+  repo_dir: string      # Absolute path to the wsjtx clone, e.g. C:\dev\wsjtx
+  work_dir: string      # Absolute path for dependency and build output, OUTSIDE repo_dir, e.g. C:\dev\wsjtx-work
+  msys2_root: string    # MSYS2 install root, e.g. C:\msys64
+  hamlib_branch: string # Hamlib tag to build, e.g. 4.7.2
+steps:
+  - type: step
+    id: prepare-environment
+    agent: wf-coder
+    prompt: |
+      Prepare the MSYS2 UCRT64 toolchain for a local WSJT-X 3.3 (Qt 6) Windows build.
+
+      Inputs: repo_dir={{repo_dir}}, work_dir={{work_dir}}, msys2_root={{msys2_root}}.
+
+      How to run commands: run every build command inside the UCRT64 shell, e.g. from PowerShell
+        $env:MSYSTEM="UCRT64"; $env:CHERE_INVOKING="1"; & "{{msys2_root}}\usr\bin\bash.exe" -lc "<command>"
+      Use cygpath inside bash to convert Windows paths.
+
+      1. Confirm {{msys2_root}}\usr\bin\bash.exe exists. If MSYS2 is missing, stop and ask
+         (send_message severity warning); do not install MSYS2 yourself.
+      2. Confirm {{repo_dir}} is a git checkout and report `git -C {{repo_dir}} log --oneline -1`
+         and the current branch. Do not change branches or modify tracked files.
+      3. Create {{work_dir}} if needed. All build output goes under {{work_dir}}, never inside {{repo_dir}}.
+      4. Run `pacman -Syu --noconfirm` (repeat once if pacman asks for a restart), then install
+         the package set from .github/workflows/build-windows.yml:
+           git make tar curl xz zstd patch autoconf automake libtool
+           mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-gcc-fortran mingw-w64-ucrt-x86_64-libgomp
+           mingw-w64-ucrt-x86_64-ccache mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+           mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-libusb mingw-w64-ucrt-x86_64-portaudio
+           mingw-w64-ucrt-x86_64-pkg-config mingw-w64-ucrt-x86_64-nsis mingw-w64-ucrt-x86_64-ruby
+         with `pacman -S --needed --noconfirm`.
+      5. Run `gem install asciidoctor --no-document` (needed for the user guide HTML).
+
+      If anything fails, diagnose and fix it, and append what failed and the fix to
+      {{work_dir}}\build-notes.md. Finish with a short list of installed tool versions
+      (gcc, gfortran, cmake, ninja, python3) and send_message severity success.
+
+  - type: step
+    id: build-dependencies
+    agent: wf-coder
+    prompt: |
+      Build the pinned WSJT-X 3.3 Windows dependencies (Qt 6.12.1, FFTW, static Boost,
+      Hamlib {{hamlib_branch}}, and static Qt-ADS) under {{work_dir}} in the MSYS2 UCRT64 shell,
+      matching .github/actions/build-windows-deps/action.yml with WSJT_WINDOWS_API_FLOOR=0x0A00.
+
+      Always `cd "<work_dir as msys path>"` before invoking scripts in {{repo_dir}}/.github/scripts
+      so that temporary sources/build trees never pollute {{repo_dir}}.
+
+      1. Pinned Qt 6 SDK (<work_dir>/qt-prefix):
+         If `<work_dir>/qt-prefix/bin/qtpaths.exe` exists and reports 6.12.1, skip.
+         Otherwise:
+           mkdir -p "<work_dir>/qt-work/empty-pkgconfig"
+           unset PKG_CONFIG_PATH PKG_CONFIG_SYSROOT_DIR
+           PKG_CONFIG_LIBDIR="<work_dir>/qt-work/empty-pkgconfig" \
+           CMAKE_TOOLCHAIN_FILE="$(cygpath -am "<repo_dir>/.github/actions/build-windows-deps/qt6-toolchain.cmake")" \
+             "<repo_dir>/.github/scripts/build-qt6.sh" \
+             --prefix "<work_dir>/qt-prefix" --work-root "<work_dir>/qt-work" --jobs "$(nproc)" \
+             --release-security-fixes
+      2. Pinned FFTW (<work_dir>/fftw-prefix):
+         If `<work_dir>/fftw-prefix/bin/libfftw3f-3.dll` exists, skip.
+         Otherwise run:
+           bash "<repo_dir>/.github/scripts/install-fftw-windows.sh" "<work_dir>/fftw-prefix"
+      3. Static Boost (<work_dir>/boost-static-prefix):
+         If `<work_dir>/boost-static-prefix/lib/libboost_filesystem.a` (or any libboost_*.a) exists, skip.
+         Otherwise (in `<work_dir>/boost-work`):
+           "<repo_dir>/.github/scripts/build-boost-windows.sh" "0x0A00" "<work_dir>/boost-static-prefix"
+      4. Hamlib {{hamlib_branch}} (<work_dir>/hamlib-prefix):
+         If `<work_dir>/hamlib-prefix/bin/rigctl.exe` exists and `<work_dir>/hamlib-prefix/.branch`
+         matches `{{hamlib_branch}}`, skip.
+         Otherwise (clean `<work_dir>/hamlib-work` first, cd into it):
+           MSYS2_PATH_TYPE=inherit "<repo_dir>/.github/scripts/build-hamlib-windows.sh" \
+             "{{hamlib_branch}}" "<work_dir>/hamlib-prefix"
+           echo "{{hamlib_branch}}" > "<work_dir>/hamlib-prefix/.branch"
+         (The upstream script applies both hamlib-funcube-windows-hid.patch and
+         hamlib-windows-precise-time.patch automatically.)
+      5. Static Qt-ADS (<work_dir>/qt-ads-prefix):
+         If `<work_dir>/qt-ads-prefix/lib/libqtadvanceddocking-qt6_static.a` exists, skip.
+         Otherwise (in `<work_dir>/qt-ads-work`):
+           bash "<repo_dir>/.github/scripts/build-qt-ads.sh" \
+             --qt-major 6 --qt-prefix "<work_dir>/qt-prefix" \
+             --windows-api-floor "0x0A00" --prefix "<work_dir>/qt-ads-prefix"
+
+      If any dependency fails, diagnose and fix it without editing files in {{repo_dir}}, and append
+      the failure and fix to {{work_dir}}\build-notes.md. Finish with send_message severity success.
+
+  - type: step
+    id: check-omnirig
+    agent: wf-coder
+    prompt: |
+      WSJT-X needs the OmniRig COM type library, which is embedded in OmniRig.exe.
+      Look for OmniRig.exe under "C:\Program Files*\Afreet\OmniRig" (PowerShell Get-ChildItem -Recurse).
+
+      If it is found, finish with its full path as your final message and send_message severity success.
+      If it is not found, do not install it yourself. Ask the user (send_message severity warning) to install
+      OmniRig from https://www.dxatlas.com/OmniRig/Files/OmniRig.zip, then check again once they reply.
+      Your final message must be only the full Windows path to OmniRig.exe.
+
+  - type: step
+    id: build-wsjtx
+    agent: wf-coder
+    prompt: |
+      Configure, build and test WSJT-X 3.3 (Qt 6) from {{repo_dir}} in the MSYS2 UCRT64 shell.
+      Build directory: {{work_dir}}\wsjtx-build (never inside the repo).
+
+      OmniRig.exe path from the previous step: {{check-omnirig.output}}
+
+      1. Derive the project version from {{repo_dir}}\release-state.txt via:
+           VERSION=$(python3 "<repo_dir>/.github/scripts/release-policy.py" read-state | python3 -c "import json,sys; print(json.load(sys.stdin)['version'])")
+      2. Prepare Qt release notices into `<work_dir>/qt-release-metadata`:
+           python3 "<repo_dir>/.github/scripts/package-qt6-release-source.py" notices \
+             --version "$VERSION" \
+             --qt-prefix "$(cygpath -am "<work_dir>/qt-prefix")" \
+             --output "$(cygpath -am "<work_dir>/qt-release-metadata")"
+      3. Source FFTW_VERSION from `<repo_dir>/.github/scripts/fftw-version.sh` and configure
+         (convert paths with `cygpath -am` where CMake expects native prefixes):
+           export PATH="<work_dir>/qt-prefix/bin:$PATH"
+           QT_NATIVE_PREFIX=$(cygpath -am "<work_dir>/qt-prefix")
+           QT_ADS_PREFIX=$(cygpath -am "<work_dir>/qt-ads-prefix")
+           BOOST_PREFIX=$(cygpath -am "<work_dir>/boost-static-prefix")
+           HAMLIB_PREFIX=$(cygpath -am "<work_dir>/hamlib-prefix")
+           FFTW_PREFIX=$(cygpath -am "<work_dir>/fftw-prefix")
+           OMNIRIG=$(cygpath "{{check-omnirig.output}}")
+           cmake -G "MSYS Makefiles" -S "<repo_dir>" -B "<work_dir>/wsjtx-build" \
+             -DWSJTX_QT_MAJOR=6 \
+             -DQt6_DIR="$QT_NATIVE_PREFIX/lib/cmake/Qt6" \
+             -DCMAKE_PREFIX_PATH="$QT_NATIVE_PREFIX;${QT_ADS_PREFIX};${BOOST_PREFIX};${HAMLIB_PREFIX}" \
+             -DWSJTX_QT_RELEASE_METADATA_DIR="$(cygpath -am "<work_dir>/qt-release-metadata")" \
+             -DFFTW3_ROOT_DIR="${FFTW_PREFIX}" \
+             -DFFTW3_INCLUDE_DIR="${FFTW_PREFIX}/include" \
+             -DFFTW3F_LIBRARY="${FFTW_PREFIX}/lib/libfftw3f.dll.a" \
+             -DFFTW3F_THREADS_LIBRARY="${FFTW_PREFIX}/lib/libfftw3f_threads.dll.a" \
+             -DWSJT_FFTW_VERSION="${FFTW_VERSION}" \
+             -DBOOST_ROOT="${BOOST_PREFIX}" \
+             -DBoost_USE_STATIC_LIBS=ON \
+             -DBOOST_INCLUDEDIR="${BOOST_PREFIX}/include" \
+             -DBOOST_LIBRARYDIR="${BOOST_PREFIX}/lib" \
+             -DHamlib_INCLUDE_DIR="${HAMLIB_PREFIX}/include" \
+             -DHamlib_LIBRARY="${HAMLIB_PREFIX}/lib/libhamlib.dll.a" \
+             -DRIGCTL_EXE="${HAMLIB_PREFIX}/bin/rigctl.exe" \
+             -DRIGCTLD_EXE="${HAMLIB_PREFIX}/bin/rigctld.exe" \
+             -DRIGCTLCOM_EXE="${HAMLIB_PREFIX}/bin/rigctlcom.exe" \
+             -DCMAKE_C_FLAGS="-D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00" \
+             -DCMAKE_CXX_FLAGS="-D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DBOOST_USE_WINAPI_VERSION=0x0A00" \
+             -DBoost_NO_SYSTEM_PATHS=ON \
+             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+             -DOMNIRIG_TYPE_LIB="${OMNIRIG}" \
+             -DCMAKE_Fortran_FLAGS="-fallow-argument-mismatch -std=legacy" \
+             -DWSJT_SKIP_MANPAGES=ON \
+             -DWSJT_ENABLE_TESTS=ON \
+             -DWSJT_ENABLE_GUI_SMOKE_TESTS=ON \
+             -DWSJT_FORTRAN_LIBRARY_VARIANTS=OPENMP_ONLY \
+             -DCMAKE_REQUIRE_FIND_PACKAGE_OpenMP=ON \
+             -Wno-dev
+      4. Build:
+           PATH="<work_dir>/qt-prefix/bin:$PATH" cmake --build "<work_dir>/wsjtx-build" -j"$(nproc)"
+      5. Test (with Qt, FFTW, and Hamlib bin directories on PATH):
+           export PATH="<work_dir>/qt-prefix/bin:<work_dir>/fftw-prefix/bin:<work_dir>/hamlib-prefix/bin:$PATH"
+           cd "<work_dir>/wsjtx-build" && ctest --parallel 3 --output-on-failure
+      6. Check that jt9.exe, wsjtx.exe, wsprd.exe, and map65/map65.exe exist in `<work_dir>/wsjtx-build`.
+
+      If configure or build fails, diagnose and fix it. Prefer fixes outside the repo (packages, flags,
+      environment). If a fix needs a change to a file in {{repo_dir}}, stop and ask first
+      (send_message severity warning). Append every failure and fix to {{work_dir}}\build-notes.md.
+      Finish with the ctest pass/fail counts and send_message severity success.
+
+  - type: step
+    id: package-installer
+    agent: wf-coder
+    prompt: |
+      Package the WSJT-X build in {{work_dir}}\wsjtx-build as an NSIS installer, in the MSYS2 UCRT64 shell.
+
+      1. Derive the version from {{repo_dir}}\release-state.txt:
+           VERSION=$(python3 "<repo_dir>/.github/scripts/release-policy.py" read-state | python3 -c "import json,sys; print(json.load(sys.stdin)['version'])")
+      2. cd "<work_dir>/wsjtx-build" &&
+         cpack -G NSIS \
+           -D CPACK_PACKAGE_VERSION="$VERSION" \
+           -D CPACK_PACKAGE_FILE_NAME="wsjtx-${VERSION}-win64" \
+           -D 'CPACK_NSIS_EXTRA_DEFINES=Target amd64-unicode'
+      3. Confirm wsjtx-${VERSION}-win64.exe was produced. Do not sign it.
+
+      If packaging fails, diagnose and fix it as in the previous step and record it in
+      {{work_dir}}\build-notes.md.
+
+      Final message: the full Windows path of the installer, the ctest result from
+      {{build-wsjtx.output}}, and the contents of {{work_dir}}\build-notes.md (or "no extra fixes needed").
+      Then send_message severity success.
